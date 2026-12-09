@@ -227,30 +227,30 @@ public sealed class BrightnessSettings
     public bool RespectBatterySaver { get; set; } = true;
 
     /// <summary>
-    /// Safety floor (15..50%) preventing automated schedules from blacking out a laptop display.
+    /// Safety floor (20..50%) preventing relative schedules/moods from dropping total brightness below 20%.
     /// </summary>
-    public int MinimumScheduleBrightness { get; set; } = 15;
+    public int MinimumScheduleBrightness { get; set; } = 20;
 
     /// <summary>
-    /// Baseline display brightness (15..100%) used as 100% reference when plugged into AC power.
+    /// Baseline display brightness (20..100%) used as 100% reference when plugged into AC power.
     /// </summary>
     public int PluggedInBaselinePercent { get; set; } = 80;
 
     /// <summary>
-    /// Baseline display brightness (15..100%) used as 100% reference when running on battery.
+    /// Baseline display brightness (20..100%) used as 100% reference when running on battery.
     /// </summary>
     public int OnBatteryBaselinePercent { get; set; } = 50;
 
     /// <summary>
-    /// Baseline display brightness (15..100%) used as 100% reference when Windows Energy Saver is active.
+    /// Baseline display brightness (20..100%) used as 100% reference when Windows Energy Saver is active.
     /// </summary>
     public int EnergySaverBaselinePercent { get; set; } = 35;
 
     public int GetBaselineForPower(bool isOnBattery, bool isBatterySaverActive)
     {
         if (isBatterySaverActive)
-            return BrightnessHelper.ClampManual(EnergySaverBaselinePercent);
-        return BrightnessHelper.ClampManual(isOnBattery ? OnBatteryBaselinePercent : PluggedInBaselinePercent);
+            return BrightnessHelper.ClampBaseline(EnergySaverBaselinePercent);
+        return BrightnessHelper.ClampBaseline(isOnBattery ? OnBatteryBaselinePercent : PluggedInBaselinePercent);
     }
 }
 
@@ -258,7 +258,7 @@ public static class BrightnessHelper
 {
     public const int MinManualPercent = 15;
     public const int MaxManualPercent = 100;
-    public const int MinSafetyFloorPercent = 15;
+    public const int MinSafetyFloorPercent = 20;
     public const int MaxSafetyFloorPercent = 50;
     public const int MinRelativeScalePercent = 20;
     public const int MaxRelativeScalePercent = 100;
@@ -266,10 +266,13 @@ public static class BrightnessHelper
     public static int ClampManual(int percent) =>
         Math.Clamp(percent, MinManualPercent, MaxManualPercent);
 
+    public static int ClampBaseline(int percent) =>
+        Math.Clamp(percent, MinSafetyFloorPercent, MaxManualPercent);
+
     public static int ClampFloor(int floorPercent) =>
         Math.Clamp(floorPercent, MinSafetyFloorPercent, MaxSafetyFloorPercent);
 
-    public static int ClampSchedule(int percent, int floorPercent = 15) =>
+    public static int ClampSchedule(int percent, int floorPercent = MinSafetyFloorPercent) =>
         Math.Clamp(percent, ClampFloor(floorPercent), MaxManualPercent);
 
     public static int ClampRelativeScale(int scalePercent) =>
@@ -277,11 +280,11 @@ public static class BrightnessHelper
 
     /// <summary>
     /// Converts a relative brightness scale (20..100%) into an absolute hardware brightness
-    /// level against the active power-mode baseline, enforcing the safety floor (>= 15%).
+    /// level against the active power-mode baseline, guaranteeing total brightness is never below 20%.
     /// </summary>
-    public static int ResolveAbsoluteFromRelative(int relativeScalePercent, int baselinePercent, int floorPercent = 15)
+    public static int ResolveAbsoluteFromRelative(int relativeScalePercent, int baselinePercent, int floorPercent = MinSafetyFloorPercent)
     {
-        int safeBaseline = ClampManual(baselinePercent);
+        int safeBaseline = ClampBaseline(baselinePercent);
         int safeScale = ClampRelativeScale(relativeScalePercent);
         int raw = (int)Math.Round(safeBaseline * (safeScale / 100.0));
         return ClampSchedule(raw, floorPercent);
@@ -293,7 +296,7 @@ public static class BrightnessHelper
     /// </summary>
     public static int ToRelativeScale(int currentAbsolutePercent, int baselinePercent)
     {
-        int safeBaseline = Math.Max(MinManualPercent, ClampManual(baselinePercent));
+        int safeBaseline = Math.Max(MinSafetyFloorPercent, ClampBaseline(baselinePercent));
         int safeCurrent = ClampManual(currentAbsolutePercent);
         int raw = (int)Math.Round((safeCurrent * 100.0) / safeBaseline);
         return ClampRelativeScale(raw);
@@ -349,7 +352,7 @@ public sealed class AppSettings
         new() { Id = "p-focus", Name = "Soft Focus", Subtitle = "Subtle eye relief for dusk", Enabled = true, Kelvin = 4600, IsBuiltIn = true },
         new() { Id = "p-evening", Name = "Amber Evening", Subtitle = "Balanced warm glow", Enabled = true, Kelvin = 3200, IsBuiltIn = true },
         new() { Id = "p-cinema", Name = "Cinema Warm", Subtitle = "Cozy movie & late browsing", Enabled = true, Kelvin = 2500, IsBuiltIn = true },
-        new() { Id = "p-asleep", Name = "Falling Asleep", Subtitle = "Deep warmth + gentle bedtime dim", Enabled = true, Kelvin = 1600, BrightnessPercent = 55, IsBuiltIn = true }
+        new() { Id = "p-asleep", Name = "Falling Asleep", Subtitle = "Deep warmth + gentle bedtime dim", Enabled = true, Kelvin = 1600, BrightnessPercent = 85, IsBuiltIn = true }
     };
 
     /// <summary>
@@ -377,8 +380,8 @@ public sealed class AppSettings
                     existing.IsBuiltIn = true;
                     changed = true;
                 }
-                // Migrate legacy absolute 20% on Falling Asleep to comfortable 55% relative baseline scale
-                if (string.Equals(def.Id, "p-asleep", StringComparison.OrdinalIgnoreCase) && existing.BrightnessPercent == 20)
+                // Migrate previous defaults (20% or 55%) on Falling Asleep to 85% relative baseline scale
+                if (string.Equals(def.Id, "p-asleep", StringComparison.OrdinalIgnoreCase) && existing.BrightnessPercent is 20 or 55)
                 {
                     existing.BrightnessPercent = def.BrightnessPercent;
                     existing.Subtitle = def.Subtitle;

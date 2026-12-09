@@ -28,25 +28,30 @@ Third-party screen tinting apps often inject custom gamma Lookup Tables (`SetDev
 
 ---
 
-## Getting the App (Where to Find `NightLite.exe`)
+## Getting the App (Installer, Portable ZIP, or Build from Source)
 
-### Option 1: Download a Pre-Built Release (Recommended for New Users)
-If you just want to run Night Lite without installing developer tools:
-1. Open the **Releases** section on the right side of this GitHub repository and download the latest `NightLite.exe` (or release archive).
-2. Double-click `NightLite.exe` to launch—no installer or administrator rights required.
-   - *First-run tip:* If Windows asks for the runtime, install the free [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0).
-   - *SmartScreen note:* Because this is an unsigned open-source app, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** if you trust the release.
+### Option 1: Download from GitHub Releases (Recommended for Most Users)
+Open the **[Releases](https://github.com/Jonathonathon/Night-Lite/releases)** page on the right side of this repository. Every release is **self-contained** (no `.NET` runtime installation required, and nothing is installed system-wide—all runtime files stay privately inside Night Lite's own folder) and includes two choices:
+
+1. **`NightLite-Setup.exe` — Windows Installer *(Recommended)*** ([Direct Latest Download](https://github.com/Jonathonathon/Night-Lite/releases/latest/download/NightLite-Setup.exe))
+   - Installs cleanly per-user in `%LocalAppData%\Programs\Night Lite\` (**zero admin / UAC prompts**), adds a Start Menu shortcut, and registers cleanly in Windows **Settings → Apps → Installed apps**.
+   - **Updating later:** Just run the latest `NightLite-Setup.exe`—it automatically closes any running tray instance, upgrades Night Lite in place, and **preserves 100% of your schedules, mood presets, and Windows Night Light backup**.
+   - You can check for new versions anytime inside the app under **Safety & Settings → Check for Updates**.
+2. **`NightLite-Portable-win-x64.zip` — Portable ZIP** ([Direct Latest Download](https://github.com/Jonathonathon/Night-Lite/releases/latest/download/NightLite-Portable-win-x64.zip))
+   - Extract to any folder and double-click `NightLite.exe`—no installation required.
+
+> **SmartScreen note:** Because this is an unsigned open-source app, Windows Defender SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** if you trust the release (you can also verify downloads against the attached `SHA256SUMS.txt`).
 
 ### Option 2: Build It Yourself from Source
-Because compiled binaries (`bin/` and `obj/`) are excluded from git, cloning the repository gives you source code only. Once you build the project with the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0), **`NightLite.exe` is created here**:
+Because compiled binaries (`bin/`, `obj/`, `installer/output/`) are excluded from git, cloning the repository gives you source code only. Once you build the project with the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0), **`NightLite.exe` is created here**:
 
-| Build Command | Output `.exe` Location |
+| Build Command | Output Location |
 | :--- | :--- |
 | `dotnet build NightLite.sln -c Release` | `src\NightLite.App\bin\Release\net8.0-windows\NightLite.exe` |
 | `dotnet build NightLite.sln` *(Debug)* | `src\NightLite.App\bin\Debug\net8.0-windows\NightLite.exe` |
-| `dotnet publish src\NightLite.App\NightLite.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true` | `src\NightLite.App\bin\Release\net8.0-windows\win-x64\publish\NightLite.exe` |
+| `.\scripts\build-installer.ps1` | `installer\output\NightLite-Setup.exe` + `NightLite-Portable-win-x64.zip` |
 
-> **Tip:** You can pin `NightLite.exe` to your Start Menu or Taskbar, or turn on **Launch automatically at Windows sign-in** inside **Safety & Settings** so it starts quietly minimized to the system tray (`--minimized`).
+> **Tip:** You can turn on **Launch Night Lite silently in system tray at Windows startup** inside **Safety & Settings** (or during setup) so it starts quietly minimized (`--minimized`).
 
 ---
 
@@ -86,10 +91,10 @@ Laptop brightness control is **opt-in**, **driver-safe**, and **power-aware**:
   - **⚡ Plugged In (AC)** — default `80%`
   - **🔋 On Battery** — default `50%`
   - **🍃 Energy Saver** — default `35%`
-  - Schedule phases and Mood Presets (like *Falling Asleep* at `55%` relative) specify a **relative dimming scale (`20%–100%`)** multiplied against whichever power baseline is currently active (for example, `55%` relative resolves to `44%` plugged in, or `28%` on battery—and the UI shows the live resolved percentage next to each phase).
+  - Schedule phases and Mood Presets (like *Falling Asleep* at `85%` relative) specify a **relative dimming scale (`20%–100%`)** multiplied against whichever power baseline is currently active (for example, `85%` relative resolves to `68%` plugged in, or `42%` on battery—and the UI shows the live resolved percentage next to each phase).
   - Plugging in, unplugging, or toggling Windows Energy Saver automatically recalculates and applies the matching brightness after Windows finishes its power transition.
 - **Safety Floor & Battery Saver Protection:**
-  - Every brightness slider and schedule target enforces a **15% minimum floor** (adjustable up to `50%` for schedules) so the display can never be accidentally blacked out.
+  - Relative dimming sliders and schedules enforce a hard **20% minimum total brightness floor** (adjustable up to `40%` in Safety & Settings), while direct manual brightness sliders enforce a **15% floor** so the display can never be accidentally blacked out.
   - When **Respect Windows Battery Saver** is enabled, automated schedules will **never brighten** your screen above its current level while Energy Saver is active.
 - **Passive 2-Way Hardware Sync:** Using your laptop's physical `Fn` brightness keys or Windows Quick Settings updates Night Lite's slider automatically and pauses scheduled brightness changes until the next phase shift so Night Lite never fights your manual adjustments.
 - **Automatic Restore on Pause & Exit:** Quick Pause, Auto-Pause, and the global pause shortcut restore your pre-pause brightness (and re-apply it when you unpause). Exiting Night Lite restores your starting brightness—or your current power baseline if your power source changed during the session.

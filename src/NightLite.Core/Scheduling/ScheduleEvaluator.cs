@@ -121,7 +121,7 @@ public static class ScheduleEvaluator
                 "None", null, "No profile", null, null, null, null, null, null);
         }
 
-        int baseline = BrightnessHelper.ClampManual(
+        int baseline = BrightnessHelper.ClampBaseline(
             activeBaselinePercent ?? settings.Brightness?.PluggedInBaselinePercent ?? 80);
 
         var (hasSchedule, rawEnabled, rawKelvin, rawBrightness, phaseLabel, nextTime, nextLabel, nextKelvin, nextEnabled, nextBrightness)
@@ -199,7 +199,7 @@ public static class ScheduleEvaluator
         var refDate = new DateTime(2026, 1, 4, 0, 0, 0); // Sunday
         int delta = ((int)day - (int)refDate.DayOfWeek + 7) % 7;
         var baseDay = refDate.AddDays(delta);
-        int baseline = BrightnessHelper.ClampManual(
+        int baseline = BrightnessHelper.ClampBaseline(
             activeBaselinePercent ?? settings.Brightness?.PluggedInBaselinePercent ?? 80);
 
         var points = new List<CurveSamplePoint>();
@@ -234,8 +234,8 @@ public static class ScheduleEvaluator
     {
         var todayDate = localNow.Date;
         var timeline = new List<TimedStop>();
-        int minFloor = BrightnessHelper.ClampFloor(settings.Brightness?.MinimumScheduleBrightness ?? 15);
-        int baseline = BrightnessHelper.ClampManual(activeBaselinePercent);
+        int minFloor = BrightnessHelper.ClampFloor(settings.Brightness?.MinimumScheduleBrightness ?? BrightnessHelper.MinSafetyFloorPercent);
+        int baseline = BrightnessHelper.ClampBaseline(activeBaselinePercent);
 
         // Collect stops from yesterday, today, and tomorrow for seamless midnight wrap-around
         for (int offsetDays = -1; offsetDays <= 1; offsetDays++)

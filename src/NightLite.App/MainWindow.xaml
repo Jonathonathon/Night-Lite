@@ -627,7 +627,7 @@
                                                                         IsEnabled="{Binding ControlsBrightness}"
                                                                         VerticalAlignment="Center"
                                                                         Margin="8,0,12,0"
-                                                                        ToolTip="Relative percentage of your active power-state baseline (always clamped to at least 15%)" />
+                                                                        ToolTip="Relative percentage of your active power-state baseline (total brightness is always clamped to at least 20%)" />
 
                                                                 <TextBlock Grid.Column="2"
                                                                            Text="{Binding BrightnessDisplay}"
@@ -1262,7 +1262,7 @@
                                                 <Slider Style="{StaticResource BrightnessSlider}"
                                                         Height="22"
                                                         Width="140"
-                                                        Minimum="15"
+                                                        Minimum="20"
                                                         Maximum="40"
                                                         Value="{Binding MinimumScheduleBrightness, Mode=TwoWay}"
                                                         VerticalAlignment="Center"
@@ -1309,7 +1309,7 @@
                                                             <TextBlock Text="NOW" FontSize="8.5" FontWeight="Bold" Foreground="#6EE7B7" />
                                                         </Border>
                                                     </StackPanel>
-                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="15" Maximum="100"
+                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="20" Maximum="100"
                                                             Value="{Binding PluggedInBaselinePercent, Mode=TwoWay}" VerticalAlignment="Center" Margin="8,0,10,0" />
                                                     <TextBlock Grid.Column="2" Text="{Binding PluggedInBaselinePercent, StringFormat={}{0}%}"
                                                                FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" TextAlignment="Right" VerticalAlignment="Center" />
@@ -1329,7 +1329,7 @@
                                                             <TextBlock Text="NOW" FontSize="8.5" FontWeight="Bold" Foreground="#6EE7B7" />
                                                         </Border>
                                                     </StackPanel>
-                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="15" Maximum="100"
+                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="20" Maximum="100"
                                                             Value="{Binding OnBatteryBaselinePercent, Mode=TwoWay}" VerticalAlignment="Center" Margin="8,0,10,0" />
                                                     <TextBlock Grid.Column="2" Text="{Binding OnBatteryBaselinePercent, StringFormat={}{0}%}"
                                                                FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" TextAlignment="Right" VerticalAlignment="Center" />
@@ -1349,7 +1349,7 @@
                                                             <TextBlock Text="NOW" FontSize="8.5" FontWeight="Bold" Foreground="#6EE7B7" />
                                                         </Border>
                                                     </StackPanel>
-                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="15" Maximum="100"
+                                                    <Slider Grid.Column="1" Style="{StaticResource BrightnessSlider}" Height="22" Minimum="20" Maximum="100"
                                                             Value="{Binding EnergySaverBaselinePercent, Mode=TwoWay}" VerticalAlignment="Center" Margin="8,0,10,0" />
                                                     <TextBlock Grid.Column="2" Text="{Binding EnergySaverBaselinePercent, StringFormat={}{0}%}"
                                                                FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" TextAlignment="Right" VerticalAlignment="Center" />
@@ -1381,10 +1381,53 @@
                                         <TextBlock Text="Minimize / Close to system tray (0% GPU rendering when hidden)" FontSize="12.5" Foreground="{StaticResource TextPrimaryBrush}" />
                                     </CheckBox>
 
-                                    <StackPanel Orientation="Horizontal">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
                                         <Button Content="Export Config (JSON)" Style="{StaticResource PillButton}" Margin="0,0,8,0" Command="{Binding ExportConfigCommand}" />
                                         <Button Content="Import Config (JSON)" Style="{StaticResource PillButton}" Command="{Binding ImportConfigCommand}" />
                                     </StackPanel>
+
+                                    <!-- Version & Updates Panel -->
+                                    <Border Background="#111828" BorderBrush="#263552" BorderThickness="1" CornerRadius="12" Padding="14">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="VERSION &amp; UPDATES" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}" VerticalAlignment="Center" />
+                                                    <Border Background="#1EFF9E44" BorderBrush="#55FF9E44" BorderThickness="1" CornerRadius="6" Padding="7,1" Margin="8,0,0,0">
+                                                        <TextBlock Text="{Binding CurrentAppVersionText}" FontSize="10" FontWeight="Bold" Foreground="#FFD28E" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding UpdateStatusText}"
+                                                           FontSize="12"
+                                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,4,0,0" />
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="{Binding CheckUpdatesButtonText}"
+                                                        Style="{StaticResource PillButton}"
+                                                        IsEnabled="{Binding CanCheckForUpdates}"
+                                                        Margin="0,0,8,0"
+                                                        Command="{Binding CheckForUpdatesCommand}"
+                                                        ToolTip="Check GitHub Releases for a newer Night Lite installer" />
+                                                <Button Content="Download Update"
+                                                        Style="{StaticResource AccentButton}"
+                                                        Margin="0,0,8,0"
+                                                        Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolToVis}}"
+                                                        Command="{Binding OpenLatestUpdateDownloadCommand}"
+                                                        ToolTip="Download the latest Night Lite Windows Installer (upgrades in place and keeps your settings)" />
+                                                <Button Content="Releases"
+                                                        Style="{StaticResource PillButton}"
+                                                        Command="{Binding OpenReleasesPageCommand}"
+                                                        ToolTip="Open Night Lite Releases page on GitHub" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
                             </Border>
 

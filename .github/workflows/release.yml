@@ -1,0 +1,124 @@
+name: Release Night Lite (Installer & Portable)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override for dry-run build (e.g. 1.0.0). Leave empty to use NightLite.App.csproj.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Determine Release Version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            $version = $tag.TrimStart('v', 'V')
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $version = "${{ inputs.version }}".Trim().TrimStart('v', 'V')
+            $tag = "v$version"
+          } else {
+            [xml]$proj = Get-Content "src/NightLite.App/NightLite.App.csproj"
+            $version = ($proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
+            $tag = "v$version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building Night Lite release $tag (version $version)"
+
+      - name: Restore Dependencies
+        run: dotnet restore NightLite.sln
+
+      - name: Build & Run Unit Tests
+        run: |
+          dotnet build NightLite.sln --no-restore -c Release
+          dotnet test tests/NightLite.Core.Tests/NightLite.Core.Tests.csproj --no-build -c Release
+
+      - name: Ensure Inno Setup 6 is Available
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup 6 (ISCC.exe) could not be found."
+          }
+
+      - name: Package Installer & Portable ZIP
+        shell: pwsh
+        run: |
+          .\scripts\build-installer.ps1 -Version "${{ steps.ver.outputs.version }}" -SkipTests
+
+      - name: Build Release Notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          $escapedVer = [regex]::Escape($version)
+          $changelogNotes = ""
+          if (Test-Path "CHANGELOG.md") {
+            $raw = Get-Content "CHANGELOG.md" -Raw
+            $pattern = "(?ms)^## \[$escapedVer\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+            $m = [regex]::Match($raw, $pattern)
+            if ($m.Success) {
+              $changelogNotes = $m.Groups[1].Value.Trim()
+            }
+          }
+
+          $downloadsBlock = @"
+          ### Downloads (Windows 10 / 11 · 64-bit · No Prerequisites Needed)
+          - **`NightLite-Setup.exe` (Recommended):** Per-user Windows installer (no admin / UAC required). Handles both **fresh installs** and **in-place updates** automatically while preserving all your schedules, moods, and backups.
+          - **`NightLite-Portable-win-x64.zip`:** Extract anywhere and run `NightLite.exe` directly—no installation required.
+          - **`SHA256SUMS.txt`:** SHA-256 verification hashes.
+
+          > **SmartScreen note:** Because this is an unsigned open-source build, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** if you trust this release.
+          "@
+
+          if (-not [string]::IsNullOrWhiteSpace($changelogNotes)) {
+            $body = "## What's New in v$version`n`n$changelogNotes`n`n---`n`n$downloadsBlock"
+          } else {
+            $body = $downloadsBlock
+          }
+
+          Set-Content -Path "installer/output/RELEASE_NOTES.md" -Value $body -Encoding UTF8
+
+      - name: Upload Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NightLite-${{ steps.ver.outputs.version }}-win-x64
+          path: |
+            installer/output/NightLite-Setup.exe
+            installer/output/NightLite-Portable-win-x64.zip
+            installer/output/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Night Lite ${{ steps.ver.outputs.tag }}
+          body_path: installer/output/RELEASE_NOTES.md
+          files: |
+            installer/output/NightLite-Setup.exe
+            installer/output/NightLite-Portable-win-x64.zip
+            installer/output/SHA256SUMS.txt

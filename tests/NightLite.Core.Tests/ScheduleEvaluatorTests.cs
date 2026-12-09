@@ -157,7 +157,7 @@ public class ScheduleEvaluatorTests
     {
         var settings = AppSettings.CreateDefaults();
         settings.Brightness.Enabled = true;
-        settings.Brightness.MinimumScheduleBrightness = 15;
+        settings.Brightness.MinimumScheduleBrightness = 20;
         settings.Brightness.PluggedInBaselinePercent = 80;
         settings.Brightness.OnBatteryBaselinePercent = 50;
         settings.Brightness.EnergySaverBaselinePercent = 35;
@@ -166,7 +166,7 @@ public class ScheduleEvaluatorTests
         var wed = profile.GetDay(DayOfWeek.Wednesday);
         // Morning Daylight (07:00) -> Brightness = null (unchanged)
         // Sunset Focus (19:30, 30m ramp) -> 75% relative (80 * 0.75 = 60% AC, 50 * 0.75 = 38% Battery)
-        // Deep Wind-Down (22:00, 30m ramp) -> 20% relative (80 * 0.20 = 16% AC, 50 * 0.20 = 10% -> clamped to 15% floor)
+        // Deep Wind-Down (22:00, 30m ramp) -> 20% relative (80 * 0.20 = 16% -> clamped to 20% floor; 50 * 0.20 = 10% -> clamped to 20% floor)
         wed.Stops[0].BrightnessPercent = null;
         wed.Stops[1].BrightnessPercent = 75;
         wed.Stops[2].BrightnessPercent = 20;
@@ -179,22 +179,26 @@ public class ScheduleEvaluatorTests
         var midSunset = ScheduleEvaluator.Evaluate(settings, new DateTime(2026, 12, 2, 19, 45, 0), fallbackStartBrightness: 80, activeBaselinePercent: 80);
         Assert.Equal(70, midSunset.TargetBrightnessPercent);
 
-        // Halfway into 22:00 ramp on AC from 60% -> 16% = 38%
+        // Halfway into 22:00 ramp on AC from 60% -> 20% = 40%
         var midSleepAc = ScheduleEvaluator.Evaluate(settings, new DateTime(2026, 12, 2, 22, 15, 0), activeBaselinePercent: 80);
-        Assert.Equal(38, midSleepAc.TargetBrightnessPercent);
+        Assert.Equal(40, midSleepAc.TargetBrightnessPercent);
 
-        // After 22:30 on AC -> 80 * 20% = 16%
+        // After 22:30 on AC -> 80 * 20% = 16%, clamped safely to 20% total brightness floor
         var lateNightAc = ScheduleEvaluator.Evaluate(settings, new DateTime(2026, 12, 2, 23, 0, 0), activeBaselinePercent: 80);
-        Assert.Equal(16, lateNightAc.TargetBrightnessPercent);
+        Assert.Equal(20, lateNightAc.TargetBrightnessPercent);
 
-        // After 22:30 on Battery (50% baseline) -> 50 * 20% = 10%, clamped safely to 15% floor
+        // After 22:30 on Battery (50% baseline) -> 50 * 20% = 10%, clamped safely to 20% total brightness floor
         var lateNightBattery = ScheduleEvaluator.Evaluate(settings, new DateTime(2026, 12, 2, 23, 0, 0), activeBaselinePercent: 50);
-        Assert.Equal(15, lateNightBattery.TargetBrightnessPercent);
+        Assert.Equal(20, lateNightBattery.TargetBrightnessPercent);
 
-        // Falling Asleep preset defaults to 55% relative (44% AC, 28% Battery, 19% Energy Saver)
-        Assert.Equal(44, BrightnessHelper.ResolveAbsoluteFromRelative(55, 80, 15));
-        Assert.Equal(28, BrightnessHelper.ResolveAbsoluteFromRelative(55, 50, 15));
-        Assert.Equal(19, BrightnessHelper.ResolveAbsoluteFromRelative(55, 35, 15));
+        // Falling Asleep preset defaults to 85% relative (68% AC, 42% Battery, 30% Energy Saver)
+        var fallingAsleep = settings.Presets.Single(p => p.Id == "p-asleep");
+        Assert.Equal(85, fallingAsleep.BrightnessPercent);
+        Assert.Equal(68, BrightnessHelper.ResolveAbsoluteFromRelative(85, 80, 20));
+        Assert.Equal(42, BrightnessHelper.ResolveAbsoluteFromRelative(85, 50, 20));
+        Assert.Equal(30, BrightnessHelper.ResolveAbsoluteFromRelative(85, 35, 20));
+        // Even if an older floor (15) is passed, relative brightness never resolves below 20%
+        Assert.Equal(20, BrightnessHelper.ResolveAbsoluteFromRelative(20, 35, 15));
 
         // Cloned profile preserves relative BrightnessPercent
         var cloned = profile.Clone("Clone");

@@ -12,12 +12,15 @@ TestResults/
 *.snupkg
 publish/
 
-## Night Lite personal configs & backups
+## Night Lite personal configs, local docs & build staging
 config.json
 night-lite-config-*.json
 original-nightlight-backup.json
 backups/
 HOW_TO_BUILD.md
+GEMINI.md
+installer/output/
+installer/stage/
 
 ## IDE, Editor & Local Agent Settings
 .vscode/

@@ -552,7 +552,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _brightnessControlEnabled;
     [ObservableProperty] private int _brightnessPercent = 70;
     [ObservableProperty] private bool _respectBatterySaver = true;
-    [ObservableProperty] private int _minimumScheduleBrightness = 15;
+    [ObservableProperty] private int _minimumScheduleBrightness = BrightnessHelper.MinSafetyFloorPercent;
     [ObservableProperty] private int _pluggedInBaselinePercent = 80;
     [ObservableProperty] private int _onBatteryBaselinePercent = 50;
     [ObservableProperty] private int _energySaverBaselinePercent = 35;
@@ -642,6 +642,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _activityLogText = string.Empty;
     public ObservableCollection<ActivityLogEntry> ActivityLogs { get; } = new();
 
+    // App Version & GitHub Releases Update Check
+    public string CurrentAppVersionText => $"v{UpdateCheckerService.GetCurrentVersion()}";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
+    [NotifyPropertyChangedFor(nameof(CheckUpdatesButtonText))]
+    private bool _isCheckingForUpdates;
+    [ObservableProperty] private bool _isUpdateAvailable;
+    [ObservableProperty] private string _updateStatusText = $"Installed version: v{UpdateCheckerService.GetCurrentVersion()}";
+    private string? _latestUpdateDownloadUrl;
+    private string? _latestUpdateReleasePageUrl;
+
+    public bool CanCheckForUpdates => !IsCheckingForUpdates;
+    public string CheckUpdatesButtonText => IsCheckingForUpdates ? "Checking..." : "Check for Updates";
+
     private void InitializeState()
     {
         _suppressApply = true;
@@ -676,9 +690,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             RespectBatterySaver = Settings.Brightness.RespectBatterySaver;
             MinimumScheduleBrightness = BrightnessHelper.ClampFloor(Settings.Brightness.MinimumScheduleBrightness);
-            PluggedInBaselinePercent = BrightnessHelper.ClampManual(Settings.Brightness.PluggedInBaselinePercent);
-            OnBatteryBaselinePercent = BrightnessHelper.ClampManual(Settings.Brightness.OnBatteryBaselinePercent);
-            EnergySaverBaselinePercent = BrightnessHelper.ClampManual(Settings.Brightness.EnergySaverBaselinePercent);
+            Settings.Brightness.MinimumScheduleBrightness = MinimumScheduleBrightness;
+            PluggedInBaselinePercent = BrightnessHelper.ClampBaseline(Settings.Brightness.PluggedInBaselinePercent);
+            Settings.Brightness.PluggedInBaselinePercent = PluggedInBaselinePercent;
+            OnBatteryBaselinePercent = BrightnessHelper.ClampBaseline(Settings.Brightness.OnBatteryBaselinePercent);
+            Settings.Brightness.OnBatteryBaselinePercent = OnBatteryBaselinePercent;
+            EnergySaverBaselinePercent = BrightnessHelper.ClampBaseline(Settings.Brightness.EnergySaverBaselinePercent);
+            Settings.Brightness.EnergySaverBaselinePercent = EnergySaverBaselinePercent;
             SyncBrightnessCapabilities(_brightnessService.Capabilities);
             BrightnessControlEnabled = IsLaptopBrightnessSupported && Settings.Brightness.Enabled;
             if (IsBrightnessUiVisible)
@@ -938,7 +956,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnPluggedInBaselinePercentChanged(int value)
     {
-        int clamped = BrightnessHelper.ClampManual(value);
+        int clamped = BrightnessHelper.ClampBaseline(value);
         if (clamped != value) { PluggedInBaselinePercent = clamped; return; }
         if (_suppressApply) return;
         Settings.Brightness.PluggedInBaselinePercent = clamped;
@@ -949,7 +967,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnOnBatteryBaselinePercentChanged(int value)
     {
-        int clamped = BrightnessHelper.ClampManual(value);
+        int clamped = BrightnessHelper.ClampBaseline(value);
         if (clamped != value) { OnBatteryBaselinePercent = clamped; return; }
         if (_suppressApply) return;
         Settings.Brightness.OnBatteryBaselinePercent = clamped;
@@ -960,7 +978,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnEnergySaverBaselinePercentChanged(int value)
     {
-        int clamped = BrightnessHelper.ClampManual(value);
+        int clamped = BrightnessHelper.ClampBaseline(value);
         if (clamped != value) { EnergySaverBaselinePercent = clamped; return; }
         if (_suppressApply) return;
         Settings.Brightness.EnergySaverBaselinePercent = clamped;
@@ -2965,6 +2983,58 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     private void SaveSettings() => _settingsStore.Save(Settings);
+
+    [RelayCommand]
+    private async Task CheckForUpdatesAsync()
+    {
+        if (IsCheckingForUpdates) return;
+
+        IsCheckingForUpdates = true;
+        UpdateStatusText = "Checking GitHub Releases...";
+        try
+        {
+            var result = await UpdateCheckerService.CheckForUpdatesAsync();
+            IsUpdateAvailable = result.IsUpdateAvailable;
+            _latestUpdateDownloadUrl = result.InstallerDownloadUrl;
+            _latestUpdateReleasePageUrl = result.ReleasePageUrl;
+            UpdateStatusText = result.Message;
+            ShowToast(result.Message);
+        }
+        finally
+        {
+            IsCheckingForUpdates = false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenLatestUpdateDownload()
+    {
+        string url = _latestUpdateDownloadUrl
+                     ?? _latestUpdateReleasePageUrl
+                     ?? UpdateCheckerService.ReleasesPageUrl;
+        OpenUrlInBrowser(url);
+    }
+
+    [RelayCommand]
+    private void OpenReleasesPage()
+    {
+        OpenUrlInBrowser(_latestUpdateReleasePageUrl ?? UpdateCheckerService.ReleasesPageUrl);
+    }
+
+    private void OpenUrlInBrowser(string url)
+    {
+        try
+        {
+            global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo(url)
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not open browser: {ex.Message}");
+        }
+    }
 
     [RelayCommand]
     private void CopyActivityLog()

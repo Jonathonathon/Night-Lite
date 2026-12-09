@@ -12,7 +12,12 @@ namespace NightLite.App;
 
 public partial class App : System.Windows.Application
 {
+    private const string SingleInstanceMutexName = "NightLite_SingleInstance_Mutex";
+    private const string ShutdownEventName = "NightLite_Shutdown_Event";
+
     private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _shutdownEvent;
+    private RegisteredWaitHandle? _shutdownWaitRegistration;
     private NativeNightLightService? _nightLightService;
     private ForegroundMonitorService? _foregroundMonitor;
     private LaptopBrightnessService? _brightnessService;
@@ -25,7 +30,23 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(initiallyOwned: true, "NightLite_SingleInstance_Mutex", out bool createdNew);
+        // Allow installer / uninstaller to gracefully close a running (possibly tray-minimized) instance
+        if (e.Args.Any(a => a.Equals("--exit", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                using var existingShutdown = EventWaitHandle.OpenExisting(ShutdownEventName);
+                existingShutdown.Set();
+            }
+            catch
+            {
+                // No running Night Lite instance to signal
+            }
+            Shutdown();
+            return;
+        }
+
+        _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
             System.Windows.MessageBox.Show(
@@ -36,6 +57,14 @@ public partial class App : System.Windows.Application
             Shutdown();
             return;
         }
+
+        _shutdownEvent = new EventWaitHandle(false, EventResetMode.ManualReset, ShutdownEventName);
+        _shutdownWaitRegistration = ThreadPool.RegisterWaitForSingleObject(
+            _shutdownEvent,
+            (_, _) => Dispatcher.BeginInvoke(ExitApp),
+            state: null,
+            millisecondsTimeOutInterval: -1,
+            executeOnlyOnce: true);
 
         _nightLightService = new NativeNightLightService();
         _foregroundMonitor = new ForegroundMonitorService();
@@ -192,6 +221,10 @@ public partial class App : System.Windows.Application
         _brightnessService?.Dispose();
         _foregroundMonitor?.Dispose();
         _nightLightService?.Dispose();
+        _shutdownWaitRegistration?.Unregister(null);
+        _shutdownWaitRegistration = null;
+        _shutdownEvent?.Dispose();
+        _shutdownEvent = null;
         _singleInstanceMutex?.ReleaseMutex();
         _singleInstanceMutex?.Dispose();
         base.OnExit(e);
