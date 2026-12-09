@@ -1,0 +1,41 @@
+## .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+TestResults/
+*.nupkg
+*.snupkg
+publish/
+
+## Night Lite personal configs & backups
+config.json
+night-lite-config-*.json
+original-nightlight-backup.json
+backups/
+HOW_TO_BUILD.md
+
+## IDE, Editor & Local Agent Settings
+.vscode/
+.idea/
+.cursor/
+.claude/
+.agents/
+
+## OS, Secrets & Temp Files
+.DS_Store
+Thumbs.db
+desktop.ini
+.env
+.env.*
+*.local
+*.log
+*.tmp
+*.bak
+
+## Raw source artwork (large unoptimized files)
+raw-assets/

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>NightLite.App</RootNamespace>
+    <AssemblyName>NightLite</AssemblyName>
+    <Version>1.0.0</Version>
+    <Product>Night Lite</Product>
+    <Description>A sleek, GPU-safe native interface for Windows Night Light.</Description>
+    <ApplicationIcon>Assets\nightlite.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NightLite.Core\NightLite.Core.csproj" />
+    <ProjectReference Include="..\NightLite.Infrastructure\NightLite.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+  </ItemGroup>
+
+</Project>
