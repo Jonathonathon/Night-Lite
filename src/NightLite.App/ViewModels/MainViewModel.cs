@@ -371,8 +371,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly SettingsStore _settingsStore;
     private readonly DispatcherTimer _sliderDebounceTimer;
     private readonly DispatcherTimer _brightnessDebounceTimer;
+    private readonly DispatcherTimer _baselineDebounceTimer;
     private readonly DispatcherTimer _schedulerTimer;
     private readonly DispatcherTimer _fadeTimer;
+    private string _lastLoggedBrightnessMethod = string.Empty;
 
     private bool _suppressApply;
     private bool _suppressBrightnessApply;
@@ -406,6 +408,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public PauseState Pause { get; } = new();
 
     public event Action? TrayIconRefreshRequested;
+    public event Action? AppExitRequested;
     public Func<bool, bool>? TryUpdatePauseHotkeyRegistration { get; set; }
 
     public MainViewModel(
@@ -435,6 +438,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _brightnessDebounceTimer.Stop();
             CommitBrightnessSliderToWindows();
+        };
+
+        _baselineDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
+        _baselineDebounceTimer.Tick += (_, _) =>
+        {
+            _baselineDebounceTimer.Stop();
+            ApplyActiveBaselineChangeLive();
         };
 
         _schedulerTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
@@ -482,6 +492,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (IsBrightnessUiVisible)
             _brightnessService.StartWatching();
         _schedulerTimer.Start();
+
+        // Quietly check GitHub Releases in the background a few seconds after launch
+        _ = CheckForUpdatesInBackgroundOnStartupAsync();
     }
 
     // Navigation
@@ -648,13 +661,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
     [NotifyPropertyChangedFor(nameof(CheckUpdatesButtonText))]
     private bool _isCheckingForUpdates;
-    [ObservableProperty] private bool _isUpdateAvailable;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
+    [NotifyPropertyChangedFor(nameof(CanInstallUpdate))]
+    [NotifyPropertyChangedFor(nameof(InstallUpdateButtonText))]
+    private bool _isDownloadingUpdate;
+    [ObservableProperty] private double _updateDownloadProgress;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(InstallUpdateButtonText))]
+    private bool _isUpdateAvailable;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(InstallUpdateButtonText))]
+    private string? _latestAvailableVersion;
     [ObservableProperty] private string _updateStatusText = $"Installed version: v{UpdateCheckerService.GetCurrentVersion()}";
     private string? _latestUpdateDownloadUrl;
+    private string? _latestUpdateSha256Url;
     private string? _latestUpdateReleasePageUrl;
 
-    public bool CanCheckForUpdates => !IsCheckingForUpdates;
+    public bool CanCheckForUpdates => !IsCheckingForUpdates && !IsDownloadingUpdate;
+    public bool CanInstallUpdate => !IsDownloadingUpdate;
     public string CheckUpdatesButtonText => IsCheckingForUpdates ? "Checking..." : "Check for Updates";
+    public string InstallUpdateButtonText => IsDownloadingUpdate
+        ? "Updating..."
+        : !string.IsNullOrWhiteSpace(LatestAvailableVersion)
+            ? $"Install v{LatestAvailableVersion}"
+            : "Install Update";
 
     private void InitializeState()
     {
@@ -704,6 +735,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 _sessionOriginalBrightness = _brightnessService.Capabilities.CurrentBrightness ?? BrightnessPercent;
                 _sessionStartedOnBattery = _brightnessService.Capabilities.IsOnBattery;
                 _sessionStartedBatterySaver = _brightnessService.Capabilities.IsBatterySaverActive;
+                _nightLightService.LogExternal("Brightness",
+                    $"Ready ({_brightnessService.Capabilities.PanelId}, {_brightnessService.Capabilities.CurrentBrightness ?? BrightnessPercent}%, {(_brightnessService.Capabilities.IsHdrActive ? "HDR" : "SDR")})");
+            }
+            else if (!IsLaptopBrightnessSupported)
+            {
+                _nightLightService.LogExternal("Brightness", _brightnessService.Capabilities.StatusMessage);
             }
             OnPropertyChanged(nameof(IsBrightnessUiVisible));
 
@@ -954,6 +991,44 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void ApplyActiveBaselineChangeLive()
+    {
+        if (!IsBrightnessUiVisible || IsPaused || IsConditionallySuppressed) return;
+
+        int target;
+        if (_activeMoodRelativeBrightness.HasValue && (!SchedulerEnabled || HasManualOverride))
+        {
+            target = BrightnessHelper.ResolveAbsoluteFromRelative(
+                _activeMoodRelativeBrightness.Value,
+                ActivePowerBaselinePercent,
+                MinimumScheduleBrightness);
+        }
+        else if (SchedulerEnabled && !HasManualOverride)
+        {
+            var eval = ScheduleEvaluator.Evaluate(
+                Settings, DateTime.Now, Pause, _currentForeground,
+                ActivePowerBaselinePercent, ActivePowerBaselinePercent);
+            target = eval.TargetBrightnessPercent ?? ActivePowerBaselinePercent;
+        }
+        else
+        {
+            // Normal / non-dimmed state: the active power-state baseline IS the 100% brightness target
+            target = ActivePowerBaselinePercent;
+        }
+
+        _suppressBrightnessApply = true;
+        try
+        {
+            BrightnessPercent = BrightnessHelper.ClampManual(target);
+        }
+        finally
+        {
+            _suppressBrightnessApply = false;
+        }
+
+        ApplyBrightnessHardware(target, isFromUser: true);
+    }
+
     partial void OnPluggedInBaselinePercentChanged(int value)
     {
         int clamped = BrightnessHelper.ClampBaseline(value);
@@ -962,7 +1037,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Settings.Brightness.PluggedInBaselinePercent = clamped;
         SaveSettings();
         NotifyPowerBaselinePropertiesChanged();
-        if (IsPluggedInActive) ReapplyActiveRelativeBrightnessForPowerChange();
+        if (IsPluggedInActive && IsBrightnessUiVisible)
+        {
+            _baselineDebounceTimer.Stop();
+            _baselineDebounceTimer.Start();
+        }
     }
 
     partial void OnOnBatteryBaselinePercentChanged(int value)
@@ -973,7 +1052,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Settings.Brightness.OnBatteryBaselinePercent = clamped;
         SaveSettings();
         NotifyPowerBaselinePropertiesChanged();
-        if (IsOnBatteryActive) ReapplyActiveRelativeBrightnessForPowerChange();
+        if (IsOnBatteryActive && IsBrightnessUiVisible)
+        {
+            _baselineDebounceTimer.Stop();
+            _baselineDebounceTimer.Start();
+        }
     }
 
     partial void OnEnergySaverBaselinePercentChanged(int value)
@@ -984,7 +1067,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Settings.Brightness.EnergySaverBaselinePercent = clamped;
         SaveSettings();
         NotifyPowerBaselinePropertiesChanged();
-        if (IsEnergySaverActive) ReapplyActiveRelativeBrightnessForPowerChange();
+        if (IsEnergySaverActive && IsBrightnessUiVisible)
+        {
+            _baselineDebounceTimer.Stop();
+            _baselineDebounceTimer.Start();
+        }
     }
 
     partial void OnBrightnessControlEnabledChanged(bool value)
@@ -1140,8 +1227,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = Task.Run(() =>
         {
             bool ok = _brightnessService.TrySetBrightness(clamped, out string? error);
-            if (!ok && !string.IsNullOrWhiteSpace(error))
+            if (ok)
             {
+                string method = _brightnessService.ActiveControlMethod;
+                if (!string.Equals(_lastLoggedBrightnessMethod, method, StringComparison.Ordinal))
+                {
+                    _lastLoggedBrightnessMethod = method;
+                    _nightLightService.LogExternal("Brightness", $"Applied {clamped}% via {method}");
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(error))
+            {
+                _nightLightService.LogExternal("Brightness", $"Failed to set {clamped}%: {error}");
                 var caps = _brightnessService.RefreshCapabilities();
                 System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
@@ -1838,7 +1935,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         if (eval.HasActiveSchedule)
         {
-            ApplyFromScheduler(eval.TargetEnabled, eval.TargetKelvin, reason: $"Schedule ({eval.ActiveProfileName})");
+            ApplyFromScheduler(eval.TargetEnabled, eval.TargetKelvin, reason: $"Schedule ({eval.ActiveProfileName})", forceCommit: forceApply);
 
             if (IsBrightnessUiVisible)
             {
@@ -2412,12 +2509,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveSettings();
         RefreshSelectedDayEditor();
         RefreshTodayCurve();
+
+        // If today's active profile was saved (including updating Fade time mid-transition),
+        // clear manual/brightness overrides and cancel any running short fade so the new schedule
+        // transition progress takes effect immediately and stays active on subsequent ticks.
+        var (activeTodayProfile, _) = ScheduleEvaluator.ResolveProfileForDate(Settings, DateOnly.FromDateTime(DateTime.Now));
+        bool editedActiveToday = activeTodayProfile is not null
+                                 && string.Equals(activeTodayProfile.Id, SelectedProfile.Id, StringComparison.OrdinalIgnoreCase)
+                                 && activePills.Any(p => p.Day == DateTime.Now.DayOfWeek);
+        if (editedActiveToday && SchedulerEnabled && !IsPaused && !IsConditionallySuppressed)
+        {
+            CancelActiveFade();
+            ClearManualOverrideInternal();
+        }
+
         EvaluateAndApplySchedule(forceApply: true);
 
         string daysSummary = activePills.Count == 1
             ? activePills[0].Day.ToString()
             : string.Join(", ", activePills.Select(p => p.ShortLabel));
-        ShowToast($"Saved schedule for {daysSummary}.");
+        if (editedActiveToday && CurrentPhaseSummary.Contains("Fading", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowToast($"Saved schedule for {daysSummary} · Active transition updated ({CurrentPhaseSummary}).");
+        }
+        else
+        {
+            ShowToast($"Saved schedule for {daysSummary}.");
+        }
     }
 
     private DaySchedule BuildDraftDaySchedule(DayOfWeek day) => new()
@@ -2984,10 +3102,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void SaveSettings() => _settingsStore.Save(Settings);
 
+    private async Task CheckForUpdatesInBackgroundOnStartupAsync()
+    {
+        try
+        {
+            await Task.Delay(3500).ConfigureAwait(false);
+            var result = await UpdateCheckerService.CheckForUpdatesAsync().ConfigureAwait(false);
+            if (!result.Success || !result.IsUpdateAvailable)
+                return;
+
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (IsDownloadingUpdate) return;
+                IsUpdateAvailable = true;
+                LatestAvailableVersion = result.LatestVersion;
+                _latestUpdateDownloadUrl = result.InstallerDownloadUrl;
+                _latestUpdateSha256Url = result.Sha256SumsUrl;
+                _latestUpdateReleasePageUrl = result.ReleasePageUrl;
+                UpdateStatusText = result.Message;
+            });
+        }
+        catch
+        {
+            // Startup check is strictly best-effort and silent when offline
+        }
+    }
+
     [RelayCommand]
     private async Task CheckForUpdatesAsync()
     {
-        if (IsCheckingForUpdates) return;
+        if (IsCheckingForUpdates || IsDownloadingUpdate) return;
 
         IsCheckingForUpdates = true;
         UpdateStatusText = "Checking GitHub Releases...";
@@ -2995,7 +3139,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             var result = await UpdateCheckerService.CheckForUpdatesAsync();
             IsUpdateAvailable = result.IsUpdateAvailable;
+            LatestAvailableVersion = result.LatestVersion;
             _latestUpdateDownloadUrl = result.InstallerDownloadUrl;
+            _latestUpdateSha256Url = result.Sha256SumsUrl;
             _latestUpdateReleasePageUrl = result.ReleasePageUrl;
             UpdateStatusText = result.Message;
             ShowToast(result.Message);
@@ -3007,12 +3153,75 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void OpenLatestUpdateDownload()
+    private async Task InstallUpdateAsync()
     {
-        string url = _latestUpdateDownloadUrl
-                     ?? _latestUpdateReleasePageUrl
-                     ?? UpdateCheckerService.ReleasesPageUrl;
-        OpenUrlInBrowser(url);
+        if (IsDownloadingUpdate) return;
+
+        if (string.IsNullOrWhiteSpace(_latestUpdateDownloadUrl))
+        {
+            OpenUrlInBrowser(_latestUpdateReleasePageUrl ?? UpdateCheckerService.ReleasesPageUrl);
+            return;
+        }
+
+        string targetLabel = !string.IsNullOrWhiteSpace(LatestAvailableVersion)
+            ? $"v{LatestAvailableVersion}"
+            : "latest update";
+
+        IsDownloadingUpdate = true;
+        UpdateDownloadProgress = 0;
+        UpdateStatusText = $"Downloading {targetLabel}...";
+
+        try
+        {
+            var progress = new Progress<double>(pct =>
+            {
+                UpdateDownloadProgress = pct;
+                UpdateStatusText = pct >= 99.5
+                    ? $"Verifying {targetLabel} integrity..."
+                    : $"Downloading {targetLabel}... {pct:0}%";
+            });
+
+            var download = await UpdateCheckerService.DownloadAndVerifyInstallerAsync(
+                _latestUpdateDownloadUrl,
+                _latestUpdateSha256Url,
+                progress);
+
+            if (!download.Success || string.IsNullOrWhiteSpace(download.LocalInstallerPath))
+            {
+                UpdateStatusText = download.Message;
+                ShowToast(download.Message);
+                return;
+            }
+
+            bool isInstalled = UpdateCheckerService.IsInstalledCopy();
+            UpdateStatusText = isInstalled
+                ? $"Installing {targetLabel} and restarting Night Lite..."
+                : $"Launching {targetLabel} installer...";
+
+            string args = isInstalled
+                ? "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH"
+                : string.Empty;
+
+            global::System.Diagnostics.Process.Start(new global::System.Diagnostics.ProcessStartInfo
+            {
+                FileName = download.LocalInstallerPath,
+                Arguments = args,
+                UseShellExecute = true
+            });
+
+            // Cleanly close Night Lite (restoring brightness & clearing tray icon) so the installer can replace files immediately
+            AppExitRequested?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            string msg = $"Could not start installer: {ex.Message}";
+            UpdateStatusText = msg;
+            ShowToast(msg);
+        }
+        finally
+        {
+            IsDownloadingUpdate = false;
+        }
     }
 
     [RelayCommand]
@@ -3082,6 +3291,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _sliderDebounceTimer.Stop();
         _brightnessDebounceTimer.Stop();
+        _baselineDebounceTimer.Stop();
         _schedulerTimer.Stop();
         CancelActiveFade();
         _brightnessService.StopWatching();
@@ -3130,6 +3340,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _sliderDebounceTimer.Stop();
         _brightnessDebounceTimer.Stop();
+        _baselineDebounceTimer.Stop();
         _schedulerTimer.Stop();
         _fadeTimer.Stop();
         _brightnessService.StopWatching();

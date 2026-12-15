@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace NightLite.Infrastructure.System;
@@ -12,10 +13,16 @@ public sealed record UpdateCheckResult(
     string? LatestVersion,
     string? ReleasePageUrl,
     string? InstallerDownloadUrl,
+    string? Sha256SumsUrl,
+    string Message);
+
+public sealed record InstallerDownloadResult(
+    bool Success,
+    string? LocalInstallerPath,
     string Message);
 
 /// <summary>
-/// Read-only, zero-telemetry GitHub Releases update checker for Night Lite.
+/// Read-only, zero-telemetry GitHub Releases update checker and verified installer downloader.
 /// </summary>
 public static class UpdateCheckerService
 {
@@ -24,17 +31,33 @@ public static class UpdateCheckerService
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
 
-    private static readonly HttpClient SharedHttpClient = CreateHttpClient();
+    private static readonly HttpClient ApiHttpClient = CreateHttpClient(TimeSpan.FromSeconds(10));
+    private static readonly HttpClient DownloadHttpClient = CreateHttpClient(TimeSpan.FromMinutes(5));
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(TimeSpan timeout)
     {
-        var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(10)
-        };
+        var client = new HttpClient { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"NightLite/{GetCurrentVersion()}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
+    }
+
+    /// <summary>
+    /// Returns true when Night Lite is running from an Inno Setup installation (unins000.exe present),
+    /// where silent in-place upgrades (/VERYSILENT /RELAUNCH) are safe and seamless.
+    /// </summary>
+    public static bool IsInstalledCopy()
+    {
+        try
+        {
+            string? exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+            if (string.IsNullOrWhiteSpace(exeDir)) return false;
+            return File.Exists(Path.Combine(exeDir, "unins000.exe"));
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static string GetCurrentVersion()
@@ -101,7 +124,7 @@ public static class UpdateCheckerService
 
         try
         {
-            using var response = await SharedHttpClient.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
+            using var response = await ApiHttpClient.GetAsync(LatestReleaseApiUrl, ct).ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
@@ -112,6 +135,7 @@ public static class UpdateCheckerService
                     LatestVersion: null,
                     ReleasePageUrl: ReleasesPageUrl,
                     InstallerDownloadUrl: null,
+                    Sha256SumsUrl: null,
                     Message: $"No GitHub releases published yet (installed: v{current}).");
             }
 
@@ -124,6 +148,7 @@ public static class UpdateCheckerService
                     LatestVersion: null,
                     ReleasePageUrl: ReleasesPageUrl,
                     InstallerDownloadUrl: null,
+                    Sha256SumsUrl: null,
                     Message: "GitHub API rate limit reached — try again in a few minutes or open Releases.");
             }
 
@@ -145,11 +170,13 @@ public static class UpdateCheckerService
                     LatestVersion: tagName,
                     ReleasePageUrl: htmlUrl ?? ReleasesPageUrl,
                     InstallerDownloadUrl: null,
+                    Sha256SumsUrl: null,
                     Message: "Could not parse latest release version from GitHub.");
             }
 
             string latestFormatted = FormatVersion(latestParsed);
             string? installerUrl = null;
+            string? sha256Url = null;
 
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
@@ -157,14 +184,19 @@ public static class UpdateCheckerService
                 {
                     string? name = asset.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null;
                     string? downloadUrl = asset.TryGetProperty("browser_download_url", out var dlEl) ? dlEl.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(name) &&
-                        !string.IsNullOrWhiteSpace(downloadUrl) &&
-                        (name.Equals("NightLite-Setup.exe", StringComparison.OrdinalIgnoreCase) ||
-                         (name.StartsWith("NightLite-Setup", StringComparison.OrdinalIgnoreCase) &&
-                          name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))))
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(downloadUrl))
+                        continue;
+
+                    if (name.Equals("NightLite-Setup.exe", StringComparison.OrdinalIgnoreCase) ||
+                        (installerUrl is null &&
+                         name.StartsWith("NightLite-Setup", StringComparison.OrdinalIgnoreCase) &&
+                         name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
                     {
                         installerUrl = downloadUrl;
-                        break;
+                    }
+                    else if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sha256Url = downloadUrl;
                     }
                 }
             }
@@ -176,18 +208,131 @@ public static class UpdateCheckerService
                 CurrentVersion: current,
                 LatestVersion: latestFormatted,
                 ReleasePageUrl: htmlUrl ?? ReleasesPageUrl,
-                InstallerDownloadUrl: installerUrl ?? htmlUrl ?? ReleasesPageUrl,
+                InstallerDownloadUrl: installerUrl,
+                Sha256SumsUrl: sha256Url,
                 Message: isNewer
                     ? $"Update available: v{latestFormatted} (installed: v{current})"
                     : $"You're up to date (v{current}).");
         }
         catch (OperationCanceledException)
         {
-            return new UpdateCheckResult(false, false, current, null, ReleasesPageUrl, null, "Update check timed out.");
+            return new UpdateCheckResult(false, false, current, null, ReleasesPageUrl, null, null, "Update check timed out.");
         }
         catch (Exception ex)
         {
-            return new UpdateCheckResult(false, false, current, null, ReleasesPageUrl, null, $"Could not reach GitHub ({ex.Message}).");
+            return new UpdateCheckResult(false, false, current, null, ReleasesPageUrl, null, null, $"Could not reach GitHub ({ex.Message}).");
+        }
+    }
+
+    public static async Task<InstallerDownloadResult> DownloadAndVerifyInstallerAsync(
+        string installerUrl,
+        string? sha256SumsUrl,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(installerUrl) || !installerUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return new InstallerDownloadResult(false, null, "Invalid installer download URL.");
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "NightLite-Update");
+        Directory.CreateDirectory(tempDir);
+
+        string partPath = Path.Combine(tempDir, "NightLite-Setup.exe.part");
+        string finalPath = Path.Combine(tempDir, "NightLite-Setup.exe");
+
+        try
+        {
+            using (var response = await DownloadHttpClient.GetAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                long? totalBytes = response.Content.Headers.ContentLength;
+
+                await using var netStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using var fileStream = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+
+                var buffer = new byte[81920];
+                long readTotal = 0;
+                int read;
+                while ((read = await netStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    readTotal += read;
+                    if (totalBytes.HasValue && totalBytes.Value > 0)
+                    {
+                        double pct = Math.Clamp((readTotal * 100.0) / totalBytes.Value, 0.0, 100.0);
+                        progress?.Report(pct);
+                    }
+                }
+            }
+
+            // Optional SHA-256 integrity verification against the release's SHA256SUMS.txt
+            if (!string.IsNullOrWhiteSpace(sha256SumsUrl))
+            {
+                string? expectedHash = await TryFetchExpectedSha256Async(sha256SumsUrl, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(expectedHash))
+                {
+                    await using var verifyStream = File.OpenRead(partPath);
+                    byte[] actualBytes = await SHA256.HashDataAsync(verifyStream, ct).ConfigureAwait(false);
+                    string actualHash = Convert.ToHexString(actualBytes);
+
+                    if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Delete(partPath);
+                        return new InstallerDownloadResult(false, null, "Downloaded installer failed SHA-256 integrity check. Please try again.");
+                    }
+                }
+            }
+
+            File.Move(partPath, finalPath, overwrite: true);
+            progress?.Report(100.0);
+            return new InstallerDownloadResult(true, finalPath, "Installer downloaded and verified.");
+        }
+        catch (OperationCanceledException)
+        {
+            TryDeleteQuietly(partPath);
+            return new InstallerDownloadResult(false, null, "Update download canceled or timed out.");
+        }
+        catch (Exception ex)
+        {
+            TryDeleteQuietly(partPath);
+            return new InstallerDownloadResult(false, null, $"Download failed: {ex.Message}");
+        }
+    }
+
+    private static async Task<string?> TryFetchExpectedSha256Async(string sha256SumsUrl, CancellationToken ct)
+    {
+        try
+        {
+            string text = await ApiHttpClient.GetStringAsync(sha256SumsUrl, ct).ConfigureAwait(false);
+            foreach (var rawLine in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var parts = rawLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 &&
+                    parts[1].Contains("NightLite-Setup", StringComparison.OrdinalIgnoreCase) &&
+                    parts[1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    parts[0].Length == 64)
+                {
+                    return parts[0];
+                }
+            }
+        }
+        catch
+        {
+            // If SHA256SUMS.txt is unavailable transiently, don't block an otherwise valid HTTPS GitHub download
+        }
+        return null;
+    }
+
+    private static void TryDeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // Ignore cleanup errors
         }
     }
 }

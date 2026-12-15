@@ -39,6 +39,10 @@ public sealed class LaptopBrightnessService : IDisposable
     private DateTime _lastSelfWriteUtc = DateTime.MinValue;
     private int? _lastSelfWritePercent;
     private bool _lastWriteFailedInHdr;
+    private string? _activeInstanceName;
+    private byte[] _supportedLevels = Array.Empty<byte>();
+    private bool _preferPowerApiFallback;
+    public string ActiveControlMethod { get; private set; } = "Native WMI";
 
     public LaptopBrightnessCapabilities Capabilities { get; private set; } =
         new(false, "None", null, false, false, false, WindowsPowerMode.Balanced, "Probing internal display...");
@@ -71,9 +75,10 @@ public sealed class LaptopBrightnessService : IDisposable
             string? activeInstance = null;
             int? currentLevel = null;
             int levelCount = 0;
+            byte[] supportedLevels = Array.Empty<byte>();
 
             using (var searcher = new ManagementObjectSearcher(WmiScopePath,
-                "SELECT InstanceName, Active, CurrentBrightness, Levels FROM WmiMonitorBrightness"))
+                "SELECT InstanceName, Active, CurrentBrightness, Levels, Level FROM WmiMonitorBrightness"))
             using (var results = searcher.Get())
             {
                 foreach (ManagementObject obj in results)
@@ -90,9 +95,19 @@ public sealed class LaptopBrightnessService : IDisposable
                         levelCount = obj["Levels"] is not null
                             ? Convert.ToInt32(obj["Levels"])
                             : 0;
+                        if (obj["Level"] is byte[] rawLevels && rawLevels.Length > 0)
+                        {
+                            supportedLevels = rawLevels;
+                        }
                         break;
                     }
                 }
+            }
+
+            lock (_sync)
+            {
+                _activeInstanceName = activeInstance;
+                _supportedLevels = supportedLevels;
             }
 
             bool hasMethods = false;
@@ -120,9 +135,10 @@ public sealed class LaptopBrightnessService : IDisposable
             {
                 string shortPanel = ExtractFriendlyPanelId(activeInstance);
                 string hdrTag = hdrActive ? "HDR Active" : "SDR";
+                string methodTag = _preferPowerApiFallback ? "Windows Power API fallback" : "Native WMI backlight";
                 string status = _lastWriteFailedInHdr && hdrActive
-                    ? $"Panel {shortPanel} ({hdrTag}) · Panel driver locked WMI backlight in HDR"
-                    : $"Internal panel {shortPanel} detected · {hdrTag} · Native WMI backlight ready";
+                    ? $"Panel {shortPanel} ({hdrTag}) · Panel driver locked backlight in HDR"
+                    : $"Internal panel {shortPanel} detected · {hdrTag} · {methodTag} ready";
 
                 Capabilities = new LaptopBrightnessCapabilities(
                     IsSupported: true,
@@ -182,12 +198,30 @@ public sealed class LaptopBrightnessService : IDisposable
     {
         failureReason = null;
         int clamped = BrightnessHelper.ClampManual(percent);
+        byte targetByte = SnapToSupportedLevel(clamped);
 
+        bool usePowerApiFirst;
         lock (_sync)
         {
-            _lastSelfWritePercent = clamped;
+            _lastSelfWritePercent = targetByte;
             _lastSelfWriteUtc = DateTime.UtcNow;
+            usePowerApiFirst = _preferPowerApiFallback;
         }
+
+        if (usePowerApiFirst)
+        {
+            if (TrySetBrightnessViaPowerApi(targetByte, out _))
+            {
+                _lastWriteFailedInHdr = false;
+                ActiveControlMethod = "Windows Power API";
+                return true;
+            }
+            // Fall through and retry WMI if Power API stopped working (e.g. after driver reset)
+        }
+
+        int? beforeLevel = ReadCurrentBrightness();
+        string? wmiError = null;
+        bool wmiInvoked = false;
 
         try
         {
@@ -202,28 +236,158 @@ public sealed class LaptopBrightnessService : IDisposable
                     bool active = obj["Active"] is bool b && b;
                     if (!active) continue;
 
-                    obj.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)clamped });
-                    _lastWriteFailedInHdr = false;
-                    return true;
+                    using var inParams = obj.GetMethodParameters("WmiSetBrightness");
+                    inParams["Timeout"] = (uint)1;
+                    inParams["Brightness"] = targetByte;
+                    obj.InvokeMethod("WmiSetBrightness", inParams, null);
+                    wmiInvoked = true;
                 }
             }
 
-            failureReason = "Internal laptop panel is currently inactive.";
-            return false;
+            if (!wmiInvoked)
+            {
+                wmiError = "Internal laptop panel is currently inactive in WMI.";
+            }
         }
         catch (Exception ex)
         {
-            bool hdr = TryDetectInternalDisplayHdr();
-            if (hdr)
+            wmiError = $"{ex.GetType().Name}: {ex.Message}";
+        }
+
+        if (wmiInvoked)
+        {
+            // Verify whether WMI actually moved the panel when target differs noticeably from prior level.
+            // Some ASUS OLED / MUX drivers return success from WmiSetBrightness as a silent no-op.
+            bool looksLikeNoOp = false;
+            if (beforeLevel.HasValue && Math.Abs(beforeLevel.Value - targetByte) >= 4)
             {
-                _lastWriteFailedInHdr = true;
-                failureReason = "Display driver blocked WMI brightness while HDR is active.";
+                Thread.Sleep(45);
+                int? afterLevel = ReadCurrentBrightness();
+                if (afterLevel.HasValue && Math.Abs(afterLevel.Value - beforeLevel.Value) <= 1)
+                {
+                    looksLikeNoOp = true;
+                }
             }
-            else
+
+            if (!looksLikeNoOp)
             {
-                failureReason = $"Could not set internal brightness ({ex.GetType().Name}).";
+                _lastWriteFailedInHdr = false;
+                ActiveControlMethod = "Native WMI";
+                return true;
             }
+
+            // WMI silently ignored the write — try standard-user Windows Power Scheme brightness API
+            if (TrySetBrightnessViaPowerApi(targetByte, out string? powerFallbackErr))
+            {
+                lock (_sync) { _preferPowerApiFallback = true; }
+                _lastWriteFailedInHdr = false;
+                ActiveControlMethod = "Windows Power API (WMI no-op fallback)";
+                return true;
+            }
+
+            failureReason = $"WMI brightness write was ignored by the panel driver and Power API fallback failed ({powerFallbackErr}).";
             return false;
+        }
+
+        // WMI threw or had no active instance — try standard-user Windows Power Scheme brightness API
+        if (TrySetBrightnessViaPowerApi(targetByte, out string? powerErr))
+        {
+            lock (_sync) { _preferPowerApiFallback = true; }
+            _lastWriteFailedInHdr = false;
+            ActiveControlMethod = "Windows Power API (fallback)";
+            return true;
+        }
+
+        bool hdr = TryDetectInternalDisplayHdr();
+        if (hdr)
+        {
+            _lastWriteFailedInHdr = true;
+            failureReason = $"Display driver blocked brightness while HDR is active (WMI: {wmiError}; Power API: {powerErr}).";
+        }
+        else
+        {
+            failureReason = $"Could not set internal brightness (WMI: {wmiError}; Power API: {powerErr}).";
+        }
+        return false;
+    }
+
+    private byte SnapToSupportedLevel(int desiredPercent)
+    {
+        byte[] levels;
+        lock (_sync)
+        {
+            levels = _supportedLevels;
+        }
+
+        if (levels.Length == 0)
+            return (byte)Math.Clamp(desiredPercent, 0, 100);
+
+        byte best = 0;
+        bool found = false;
+        int bestDiff = int.MaxValue;
+        for (int i = 0; i < levels.Length; i++)
+        {
+            byte candidate = levels[i];
+            if (candidate < BrightnessHelper.MinManualPercent)
+                continue;
+            int diff = Math.Abs(candidate - desiredPercent);
+            if (diff < bestDiff)
+            {
+                best = candidate;
+                bestDiff = diff;
+                found = true;
+            }
+        }
+        return found ? best : (byte)Math.Clamp(desiredPercent, BrightnessHelper.MinManualPercent, 100);
+    }
+
+    private static bool TrySetBrightnessViaPowerApi(int percent, out string? error)
+    {
+        error = null;
+        IntPtr schemePtr = IntPtr.Zero;
+        try
+        {
+            uint getErr = PowerGetActiveScheme(IntPtr.Zero, out schemePtr);
+            if (getErr != 0 || schemePtr == IntPtr.Zero)
+            {
+                error = $"PowerGetActiveScheme={getErr}";
+                return false;
+            }
+
+            var power = ReadPowerState();
+            Guid subGroup = VideoSubgroupGuid;
+            Guid setting = VideoBrightnessGuid;
+            uint level = (uint)Math.Clamp(percent, BrightnessHelper.MinManualPercent, 100);
+
+            uint writeErr = power.IsOnBattery
+                ? PowerWriteDCValueIndex(IntPtr.Zero, schemePtr, ref subGroup, ref setting, level)
+                : PowerWriteACValueIndex(IntPtr.Zero, schemePtr, ref subGroup, ref setting, level);
+            if (writeErr != 0)
+            {
+                error = $"PowerWriteValueIndex={writeErr}";
+                return false;
+            }
+
+            uint applyErr = PowerSetActiveScheme(IntPtr.Zero, schemePtr);
+            if (applyErr != 0)
+            {
+                error = $"PowerSetActiveScheme={applyErr}";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (schemePtr != IntPtr.Zero)
+            {
+                LocalFree(schemePtr);
+            }
         }
     }
 
@@ -513,9 +677,36 @@ public sealed class LaptopBrightnessService : IDisposable
     private const uint EffectivePowerModeV2 = 2;
     private static readonly Guid BestPowerEfficiencyGuid = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
     private static readonly Guid BestPerformanceGuid = new("ded574b5-45a0-4f42-8737-46345c09c238");
+    private static readonly Guid VideoSubgroupGuid = new("7516b95f-f776-4464-8c53-06167f40cc99");
+    private static readonly Guid VideoBrightnessGuid = new("aded5e82-b909-4619-9949-f5d71dac0bcb");
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void EffectivePowerModeCallback(int mode, IntPtr context);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern uint PowerWriteACValueIndex(
+        IntPtr rootPowerKey,
+        IntPtr schemeGuid,
+        ref Guid subGroupOfPowerSettingsGuid,
+        ref Guid powerSettingGuid,
+        uint acValueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern uint PowerWriteDCValueIndex(
+        IntPtr rootPowerKey,
+        IntPtr schemeGuid,
+        ref Guid subGroupOfPowerSettingsGuid,
+        ref Guid powerSettingGuid,
+        uint dcValueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern uint PowerSetActiveScheme(IntPtr userRootPowerKey, IntPtr schemeGuid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
 
     [DllImport("powrprof.dll", SetLastError = true)]
     private static extern uint PowerGetEffectiveOverlayScheme(out Guid effectiveOverlayGuid);

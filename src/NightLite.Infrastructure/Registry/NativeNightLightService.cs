@@ -256,7 +256,8 @@ public sealed class NativeNightLightService : IDisposable
                     var previewParsed = CloudStoreCodec.ParseSettings(previewSettings);
                     TryWriteCloudTimestampIfPresent(CloudSettingsSubKey, previewParsed.TimestampUnixSeconds);
 
-                    Thread.Sleep(50);
+                    // Hold preview pulse long enough for hybrid GPU / Thunderbolt + internal eDP panels to latch together
+                    Thread.Sleep(140);
 
                     _lastSelfWriteUtc = DateTime.UtcNow;
                     byte[] commitSettings = CloudStoreCodec.SetTemperature(
@@ -500,6 +501,8 @@ public sealed class NativeNightLightService : IDisposable
                         ?? throw new InvalidOperationException($"Registry key not writable: HKCU\\{subKeyPath}");
         key.SetValue("Data", data, RegistryValueKind.Binary);
     }
+
+    public void LogExternal(string category, string message) => Log(category, message);
 
     private void Log(string category, string message)
     {

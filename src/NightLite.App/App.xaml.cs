@@ -77,6 +77,7 @@ public partial class App : System.Windows.Application
 
         SetupTrayIcon();
         _viewModel.TrayIconRefreshRequested += RefreshTrayIcon;
+        _viewModel.AppExitRequested += ExitApp;
         RefreshTrayIcon();
 
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));

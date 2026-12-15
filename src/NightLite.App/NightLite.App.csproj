@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>NightLite.App</RootNamespace>
     <AssemblyName>NightLite</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Night Lite</Product>
     <Description>A sleek, GPU-safe native interface for Windows Night Light.</Description>
     <ApplicationIcon>Assets\nightlite.ico</ApplicationIcon>

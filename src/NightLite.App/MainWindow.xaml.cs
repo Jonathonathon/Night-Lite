@@ -212,6 +212,15 @@ public partial class MainWindow : Window
 
     private void OnCloseClicked(object sender, RoutedEventArgs e) => Close();
 
+    private void OnSaveSchedulePreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // Flush any in-progress TextBox edit (e.g. Fade minutes or Start Time) before SaveDayScheduleCommand runs
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox focusedBox)
+        {
+            focusedBox.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateSource();
+        }
+    }
+
     private void OnStopDragHandleMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.DataContext is StopItemViewModel stop)

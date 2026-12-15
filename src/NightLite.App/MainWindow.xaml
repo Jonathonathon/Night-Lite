@@ -119,9 +119,22 @@
                                          IsChecked="{Binding CurrentSection, Converter={StaticResource EqToBool}, ConverterParameter=Moods}" />
 
                             <RadioButton Style="{StaticResource NavButton}"
-                                         Content="⛨   Settings"
                                          GroupName="Nav"
-                                         IsChecked="{Binding CurrentSection, Converter={StaticResource EqToBool}, ConverterParameter=Safety}" />
+                                         IsChecked="{Binding CurrentSection, Converter={StaticResource EqToBool}, ConverterParameter=Safety}">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="⛨   Settings" VerticalAlignment="Center" />
+                                    <Border Background="#2EFF9E44"
+                                            BorderBrush="#88FF9E44"
+                                            BorderThickness="1"
+                                            CornerRadius="6"
+                                            Padding="6,1"
+                                            Margin="8,0,0,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="UPDATE" FontSize="8.5" FontWeight="Bold" Foreground="#FFD28E" />
+                                    </Border>
+                                </StackPanel>
+                            </RadioButton>
                         </StackPanel>
 
                         <!-- Bottom Quick Status Pill -->
@@ -650,6 +663,7 @@
                                                     Style="{StaticResource AccentButton}"
                                                     HorizontalAlignment="Left"
                                                     Padding="20,8"
+                                                    PreviewMouseLeftButtonDown="OnSaveSchedulePreviewMouseDown"
                                                     Command="{Binding SaveDayScheduleCommand}" />
 
                                             <Button Content="+ Add Phase"
@@ -1388,45 +1402,59 @@
 
                                     <!-- Version & Updates Panel -->
                                     <Border Background="#111828" BorderBrush="#263552" BorderThickness="1" CornerRadius="12" Padding="14">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
 
-                                            <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock Text="VERSION &amp; UPDATES" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}" VerticalAlignment="Center" />
-                                                    <Border Background="#1EFF9E44" BorderBrush="#55FF9E44" BorderThickness="1" CornerRadius="6" Padding="7,1" Margin="8,0,0,0">
-                                                        <TextBlock Text="{Binding CurrentAppVersionText}" FontSize="10" FontWeight="Bold" Foreground="#FFD28E" />
-                                                    </Border>
+                                                <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="VERSION &amp; UPDATES" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}" VerticalAlignment="Center" />
+                                                        <Border Background="#1EFF9E44" BorderBrush="#55FF9E44" BorderThickness="1" CornerRadius="6" Padding="7,1" Margin="8,0,0,0">
+                                                            <TextBlock Text="{Binding CurrentAppVersionText}" FontSize="10" FontWeight="Bold" Foreground="#FFD28E" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding UpdateStatusText}"
+                                                               FontSize="12"
+                                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                                               TextWrapping="Wrap"
+                                                               Margin="0,4,0,0" />
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding UpdateStatusText}"
-                                                           FontSize="12"
-                                                           Foreground="{StaticResource TextSecondaryBrush}"
-                                                           TextWrapping="Wrap"
-                                                           Margin="0,4,0,0" />
-                                            </StackPanel>
 
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="{Binding CheckUpdatesButtonText}"
-                                                        Style="{StaticResource PillButton}"
-                                                        IsEnabled="{Binding CanCheckForUpdates}"
-                                                        Margin="0,0,8,0"
-                                                        Command="{Binding CheckForUpdatesCommand}"
-                                                        ToolTip="Check GitHub Releases for a newer Night Lite installer" />
-                                                <Button Content="Download Update"
-                                                        Style="{StaticResource AccentButton}"
-                                                        Margin="0,0,8,0"
-                                                        Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolToVis}}"
-                                                        Command="{Binding OpenLatestUpdateDownloadCommand}"
-                                                        ToolTip="Download the latest Night Lite Windows Installer (upgrades in place and keeps your settings)" />
-                                                <Button Content="Releases"
-                                                        Style="{StaticResource PillButton}"
-                                                        Command="{Binding OpenReleasesPageCommand}"
-                                                        ToolTip="Open Night Lite Releases page on GitHub" />
-                                            </StackPanel>
-                                        </Grid>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="{Binding CheckUpdatesButtonText}"
+                                                            Style="{StaticResource PillButton}"
+                                                            IsEnabled="{Binding CanCheckForUpdates}"
+                                                            Margin="0,0,8,0"
+                                                            Command="{Binding CheckForUpdatesCommand}"
+                                                            ToolTip="Check GitHub Releases for a newer Night Lite version" />
+                                                    <Button Content="{Binding InstallUpdateButtonText}"
+                                                            Style="{StaticResource AccentButton}"
+                                                            IsEnabled="{Binding CanInstallUpdate}"
+                                                            Margin="0,0,8,0"
+                                                            Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolToVis}}"
+                                                            Command="{Binding InstallUpdateCommand}"
+                                                            ToolTip="Download, verify, silently install the update, and restart Night Lite automatically" />
+                                                    <Button Content="Releases"
+                                                            Style="{StaticResource PillButton}"
+                                                            Command="{Binding OpenReleasesPageCommand}"
+                                                            ToolTip="Open Night Lite Releases page on GitHub" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <!-- Live Download Progress Bar -->
+                                            <ProgressBar Minimum="0"
+                                                         Maximum="100"
+                                                         Value="{Binding UpdateDownloadProgress, Mode=OneWay}"
+                                                         Height="6"
+                                                         Margin="0,10,0,0"
+                                                         Background="#1C2A44"
+                                                         Foreground="{StaticResource AccentAmberBrush}"
+                                                         BorderThickness="0"
+                                                         Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BoolToVis}}" />
+                                        </StackPanel>
                                     </Border>
                                 </StackPanel>
                             </Border>
